@@ -16,7 +16,8 @@ environments:
     soapBase: https://devwebservices.purolator.com
     restBase: https://shipapi-sandbox.purolator.com
     # Development: run the end-of-day steps (Consolidate / Close Manifest) and
-    # leave test shipments in place (nothing is billed).
+    # leave test shipments in place (nothing is billed). Pickups are still
+    # voided at the end in every environment — a booked pickup sends a driver.
     runCloseSteps: true
     voidCreatedShipments: false
   prod:

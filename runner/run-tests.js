@@ -132,6 +132,24 @@ for (const [name, envVar] of Object.entries(config.externalInputs || {})) {
   if (process.env[envVar]) ACCOUNT_VARS[name] = process.env[envVar];
 }
 
+// Account numbers never reach anything the runner writes (responses, request
+// files, results.csv, cleanup.csv, report.html, console): each one is replaced
+// with its variable name, e.g. <AccountNumber>. Only the three account
+// variables are masked; tracking references and freight PINs are left alone.
+const ACCOUNT_MASKS = ['AccountNumber', 'Different_AccountNumber', 'Freight_account']
+  .filter(name => ACCOUNT_VARS[name] && String(ACCOUNT_VARS[name]).length >= 3)   // skip blanks and tiny values
+  .sort((a, b) => String(ACCOUNT_VARS[b]).length - String(ACCOUNT_VARS[a]).length) // longest first, so one never eats part of another
+  .map(name => ({
+    name,
+    // Whole value only: not when it sits inside a longer number or word (a PIN, a postal code).
+    re: new RegExp(`(?<![0-9A-Za-z])${String(ACCOUNT_VARS[name]).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9A-Za-z])`, 'g'),
+  }));
+function maskAccounts(text) {
+  let out = String(text ?? '');
+  for (const { name, re } of ACCOUNT_MASKS) out = out.replace(re, `<${name}>`);
+  return out;
+}
+
 // =============================================================================
 // Select tests
 // =============================================================================
@@ -304,9 +322,9 @@ function isPending(text) {
   return /DocumentStatus>\s*Pending\s*</i.test(text) || /"documentStatus"\s*:\s*"Pending"/i.test(text);
 }
 
-// Saved responses: tokens masked, long base64 shortened unless --keep-documents.
+// Saved responses: account numbers and tokens masked, long base64 shortened unless --keep-documents.
 function scrub(text) {
-  let out = text.replace(/("access_token"\s*:\s*")[^"]+"/g, '$1<masked>"');
+  let out = maskAccounts(text).replace(/("access_token"\s*:\s*")[^"]+"/g, '$1<masked>"');
   if (!OPT.keepDocuments) out = out.replace(/[A-Za-z0-9+/]{300,}={0,2}/g, m => `<base64 ${m.length} chars>`);
   return out;
 }
@@ -386,15 +404,16 @@ function record(test, outcome, extra = {}) {
     'Sample status': test.sampleStatus,
     'Your outcome': outcome,
     'Your date and time stamp': new Date().toLocaleString('sv-SE', { hour12: false }).slice(0, 16),
-    HTTP: extra.status ?? '', 'Error code': extra.code ?? '', 'Error message': extra.message ?? '',
+    // Error text can echo the account back, so it is masked like everything else.
+    HTTP: extra.status ?? '', 'Error code': extra.code ?? '', 'Error message': maskAccounts(extra.message ?? ''),
     'Matches expected': extra.matches ?? '', 'Captured': extra.captured ?? '',
-    'PIN used': extra.pinUsed ?? '', ms: extra.ms ?? '', Notes: extra.note ?? '',
+    'PIN used': extra.pinUsed ?? '', ms: extra.ms ?? '', Notes: maskAccounts(extra.note ?? ''),
     'Expected outcome': test.expected || '',
   };
   results.push(row);
   const flag = { Pass: '✓', Fail: '✗', Skipped: '-', 'Dry run': '·' }[outcome] || ' ';
   console.log(`${flag} ${test.id.padEnd(6)} ${outcome.padEnd(8)} ${String(extra.status ?? '').padEnd(4)} ` +
-    `${(extra.code || '').padEnd(10)} ${test.item}${extra.note ? `  (${extra.note})` : ''}`);
+    `${(extra.code || '').padEnd(10)} ${test.item}${row.Notes ? `  (${row.Notes})` : ''}`);
 }
 
 // =============================================================================
@@ -416,7 +435,7 @@ async function runTest(test) {
     if (CRED.restToken && !DRY) return record(test, 'Skipped', { note: 'PUROLATOR_TOKEN supplied' });
     const url = ENV.restBase + test.path;
     const body = readBody(test);
-    if (DRY) { fs.writeFileSync(path.join(OUT_DIR, 'requests', `${test.id}.json`), body); restToken = '<token>'; return record(test, 'Dry run'); }
+    if (DRY) { fs.writeFileSync(path.join(OUT_DIR, 'requests', `${test.id}.json`), maskAccounts(body)); restToken = '<token>'; return record(test, 'Dry run'); }
     let r = await send({ protocol: 'REST', method: test.method, url, body, auth: 'basic' });
     if (r.status !== 200) { await sleep(2000); r = await send({ protocol: 'REST', method: test.method, url, body, auth: 'basic' }); } // retry once
     fs.writeFileSync(path.join(OUT_DIR, 'responses', `${test.id}.json`), scrub(r.text));
@@ -457,7 +476,7 @@ async function runTest(test) {
   if (DRY) {
     const ext = test.protocol === 'SOAP' ? 'xml' : 'json';
     fs.writeFileSync(path.join(OUT_DIR, 'requests', `${test.id}.${ext}`),
-      `${test.method} ${url}\n${test.soapAction ? `SOAPAction: ${test.soapAction}\n` : ''}\n${filled.text}`);
+      maskAccounts(`${test.method} ${url}\n${test.soapAction ? `SOAPAction: ${test.soapAction}\n` : ''}\n${filled.text}`));
     if (test.creates) captured[test.id] = fakeCapture(test);
     return record(test, 'Dry run', { pinUsed: vars.PIN || '', note: pinInfo?.note });
   }
@@ -503,7 +522,7 @@ async function runTest(test) {
 // =============================================================================
 
 async function cleanup() {
-  if (DRY || !OPT.voidCreated) return [];
+  if (DRY) return [];
   const log = [];
   // Re-use the Void samples as templates so the bodies match what was verified.
   const templates = {
@@ -511,7 +530,12 @@ async function cleanup() {
     REST: { shipment: byId['R-004'], pickup: byId['R-011'] },
   };
   for (const protocol of ['SOAP', 'REST']) {
-    for (const [kind, open] of [['shipment', openShipments[protocol]], ['pickup', openPickups[protocol]]]) {
+    // Pickups are always voided (a booked pickup sends a driver, even from a
+    // test). Shipments are voided only where voidCreatedShipments is true
+    // (Production); Development shipments are left in place by design.
+    const kinds = [['pickup', openPickups[protocol]]];
+    if (OPT.voidCreated) kinds.unshift(['shipment', openShipments[protocol]]);
+    for (const [kind, open] of kinds) {
       const t = templates[protocol][kind];
       for (const id of [...open]) {
         const vars = { ...ACCOUNT_VARS, ...DATE_VARS, RequestReference: requestReference(), PIN: id, PickUpConfirmationNumber: id };
@@ -519,8 +543,9 @@ async function cleanup() {
         const r = await send({ protocol, method: t.method, url: base + t.path, body: fill(readBody(t), vars).text, soapAction: t.soapAction });
         const v = judge(t, r.status, r.text);
         if (v.pass) open.delete(id);
-        log.push({ protocol, kind, id, result: v.pass ? 'Voided' : 'NOT voided', http: r.status, code: v.code, message: v.message });
-        console.log(`${v.pass ? '✓' : '✗'} cleanup ${protocol} ${kind} ${id} ${v.pass ? 'voided' : `NOT voided (${r.status} ${v.code} ${v.message})`}`);
+        const message = maskAccounts(v.message);
+        log.push({ protocol, kind, id, result: v.pass ? 'Voided' : 'NOT voided', http: r.status, code: v.code, message });
+        console.log(`${v.pass ? '✓' : '✗'} cleanup ${protocol} ${kind} ${id} ${v.pass ? 'voided' : `NOT voided (${r.status} ${v.code} ${message})`}`);
         await sleep(OPT.delayMs);
       }
     }
@@ -601,8 +626,10 @@ async function finish(interrupted) {
 
   console.log(`\nPass ${summary.pass} · Fail ${summary.fail} · Skipped ${summary.skipped}${DRY ? ` · Dry run ${summary.dryRunRows}` : ''}`);
   if (summary.unexpected.length) console.log(`Different from the checklist: ${summary.unexpected.join(', ')}`);
-  if (OPT.voidCreated && (leftShip.length || leftPick.length))
-    console.log(`WARNING: still open — shipments ${leftShip.join(', ') || 'none'}; pickups ${leftPick.join(', ') || 'none'}. Void them by hand.`);
+  // Pickups are voided in every environment, so any left over needs a hand void.
+  const shipWarn = OPT.voidCreated ? leftShip : [];
+  if (shipWarn.length || leftPick.length)
+    console.log(`WARNING: still open — shipments ${shipWarn.join(', ') || 'none'}; pickups ${leftPick.join(', ') || 'none'}. Void them by hand.`);
   console.log(`Results written to ${path.join(OUT_DIR, 'results.csv')}`);
   if (reportFile) console.log(`Report: ${reportFile}`);
 }

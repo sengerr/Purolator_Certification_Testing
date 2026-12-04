@@ -86,9 +86,11 @@ Production creates real, billable shipments, so with `--env prod` the runner:
 
 In Development, test shipments are left in place and the close steps run.
 
+**Pickups are voided in every environment.** Whatever environment you run, any pickup the run scheduled and did not void itself is voided at the end (a booked pickup sends a driver). Anything that could not be voided is listed in `cleanup.csv`, on screen, and at the top of `report.html`.
+
 ## Results
 
-Each run writes a folder under `runner/results/` (ignored by git — responses can contain your account details):
+Each run writes a folder under `runner/results/` (ignored by git). **Account numbers are never written:** in every file below, and on screen, the values of `PUROLATOR_ACCOUNT`, `PUROLATOR_ACCOUNT_2` and `PUROLATOR_FREIGHT_ACCOUNT` are replaced with `<AccountNumber>`, `<Different_AccountNumber>` and `<Freight_account>`. The requests sent to Purolator still carry the real values. PINs and pickup confirmation numbers are kept, because you need them to void or trace a shipment.
 
 | File | What it is |
 |---|---|
