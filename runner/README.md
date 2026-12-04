@@ -7,6 +7,7 @@ Runs every row of the certification checklist — all SOAP and REST samples — 
 | `tests.yaml` | Every checklist row as a test (415): where to send it, which sample, its sample status, expected outcome, run phase, and what it creates. **Generated** from `samples/index.csv`. |
 | `config.yaml` | Hosts, run order, which shipment's PIN each document/void test uses, Production safety settings. Edit this one. |
 | `run-tests.js` | The runner. |
+| `report.js` | Writes `report.html` at the end of each run; can also rebuild it for an old run folder. |
 | `build-tests-yaml.js` | Rebuilds `tests.yaml` after `samples/index.csv` changes. |
 
 ## Setup (once)
@@ -91,10 +92,17 @@ Each run writes a folder under `runner/results/` (ignored by git — responses c
 
 | File | What it is |
 |---|---|
+| `report.html` | **Start here.** A readable report: one-line verdict, totals, what needs attention (shipments or pickups still open, results that differ from the checklist, failures), counts by section, every test grouped by section, and the cleanup voids. Opens in any browser offline; Ctrl+P → Save as PDF prints every section. |
 | `results.csv` | One row per test. **Your outcome** (Pass / Fail / Skipped) and **Your date and time stamp** match the checklist columns; also HTTP status, error code and message, whether the result matches the checklist, the PIN used and the PIN or confirmation number captured. |
 | `summary.json` | Totals, tests that differ from the checklist, anything still open. |
 | `cleanup.csv` | Production only: every void the cleanup sent. |
 | `responses/` | The raw response for each test. Tokens are masked; long base64 labels are shortened unless you add `--keep-documents`. |
+
+To rebuild the report for an earlier run (for example after editing its `results.csv`):
+
+```powershell
+node report.js results\dev-2026-12-03-14-05
+```
 | `requests/` | Dry run only: every resolved request. |
 
 **Matches expected** compares your result with the checklist: a *Verified* row should pass; a *Not available* row should fail with the error code the checklist names. `No` means your account behaves differently from ours — worth a look, and worth telling us.

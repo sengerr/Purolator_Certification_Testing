@@ -26,6 +26,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const YAML = require('yaml');
+const { buildReport } = require('./report');   // writes report.html at the end of each run
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -561,7 +562,9 @@ async function main() {
   });
 
   for (const phase of config.phases) {
-    for (const test of selected.filter(t => (t.phase || 'main') === phase)) {
+    // Only rows with this phase. Rows with no phase (Not applicable) are
+    // reported once, after the loop — counting them here too doubled them.
+    for (const test of selected.filter(t => t.phase === phase)) {
       if (stopping) return;
       await runTest(test);
       if (!DRY && !test.skip) await sleep(OPT.delayMs);
@@ -582,6 +585,7 @@ async function finish(interrupted) {
   const leftPick = [...openPickups.SOAP, ...openPickups.REST];
   const summary = {
     environment: ENV.label, dryRun: DRY, interrupted, finished: new Date().toISOString(),
+    hosts: { soapBase: ENV.soapBase, restBase: ENV.restBase },   // lets report.js rebuild the header later
     pass: n('Pass'), fail: n('Fail'), skipped: n('Skipped'), dryRunRows: n('Dry run'),
     unexpected: results.filter(r => String(r['Matches expected']).startsWith('No')).map(r => r.ID),
     stillOpenShipments: OPT.voidCreated ? leftShip : `${leftShip.length} left in ${ENV.label} (not voided by design)`,
@@ -589,11 +593,18 @@ async function finish(interrupted) {
   };
   fs.writeFileSync(path.join(OUT_DIR, 'summary.json'), JSON.stringify(summary, null, 2));
 
+  // Readable report (report.html) for people who don't want to open the CSV.
+  // A report failure must never hide the results, so it is caught and logged.
+  let reportFile = '';
+  try { reportFile = buildReport({ outDir: OUT_DIR, results, summary, cleanup: cleanupLog, hosts: summary.hosts }); }
+  catch (err) { console.error(`Report not written: ${err.message}`); }
+
   console.log(`\nPass ${summary.pass} · Fail ${summary.fail} · Skipped ${summary.skipped}${DRY ? ` · Dry run ${summary.dryRunRows}` : ''}`);
   if (summary.unexpected.length) console.log(`Different from the checklist: ${summary.unexpected.join(', ')}`);
   if (OPT.voidCreated && (leftShip.length || leftPick.length))
     console.log(`WARNING: still open — shipments ${leftShip.join(', ') || 'none'}; pickups ${leftPick.join(', ') || 'none'}. Void them by hand.`);
   console.log(`Results written to ${path.join(OUT_DIR, 'results.csv')}`);
+  if (reportFile) console.log(`Report: ${reportFile}`);
 }
 
 main().catch(async err => {
